@@ -20,6 +20,8 @@ export interface IndexerOptions {
   onConnect?: () => void;
   /** Chamado quando a conexão cai (antes da reconexão com backoff). */
   onDisconnect?: (err: Error) => void;
+  /** Header Authorization Basic opcional (OpenCode com auth habilitada). */
+  authorization?: string;
 }
 
 export class Indexer {
@@ -35,6 +37,7 @@ export class Indexer {
     this.stream = new OpencodeEventStream({
       baseUrl: opts.baseUrl,
       signal: opts.signal,
+      authorization: opts.authorization,
       onConnect: opts.onConnect,
       onDisconnect: opts.onDisconnect,
     });

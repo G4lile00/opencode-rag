@@ -1,5 +1,9 @@
 // Serviço HTTP do history (porta default 8790 casa com a skill buscar-historico).
+// LIÇÃO (incidente 2026-12-21): NUNCA bindear a porta de produção no teste —
+// se a 8790/8791 estiver ocupada (serviço systemd no ar), pula o bind real com
+// motivo claro; o DEFAULT da config já é coberto por unit (resolveHistoryPort).
 import { describe, expect, it, afterEach } from "vitest";
+import { createServer, type Server } from "node:net";
 
 import { openDb } from "../../src/db.js";
 import { compilePatterns, DEFAULT_PATTERNS } from "../../src/mask.js";
@@ -31,6 +35,25 @@ describe("resolveHistoryPort", () => {
     expect(() => resolveHistoryPort("-1")).toThrow(/HISTORY_PORT/);
   });
 });
+
+/** Porta TCP está em uso? (detecção para NÃO colidir com produção). */
+async function portInUse(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe: Server = createServer((socket) => socket.destroy());
+    probe.once("error", () => resolve(true));
+    probe.once("listening", () => probe.close(() => resolve(false)));
+    probe.listen(port, "127.0.0.1");
+  });
+}
+
+/** Porta livre efêmera para bind real de teste. */
+async function freePort(): Promise<number> {
+  const probe: Server = createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+  return port;
+}
 
 const servers: Array<{ close(): Promise<void> }> = [];
 async function closeAll() {
@@ -134,10 +157,18 @@ describe("startServer (socket real)", () => {
   afterEach(closeAll);
 
   it("sobe em 127.0.0.1:8790 por default e responde /health + ciclo completo", async () => {
+    // Incidente 2026-12-21: com o serviço systemd rodando, a 8790 está ocupada —
+    // NUNCA bindear a porta de produção. O DEFAULT é afirmado por unit
+    // (resolveHistoryPort(undefined) === 8790, resolveHistoryPort("") === 8790);
+    // o bind real do ciclo completo usa porta LIVRE, colidindo com ninguém.
+    expect(resolveHistoryPort(undefined)).toBe(8790);
+    expect(resolveHistoryPort("")).toBe(8790);
+    const socketPort = await freePort();
+    expect(await portInUse(socketPort)).toBe(false);
     const db = makeDb();
-    const server = await startServer({ db, patternsPath: "", env: {} });
+    const server = await startServer({ db, patternsPath: "", env: { HISTORY_PORT: String(socketPort) } });
     servers.push(server);
-    expect(server.port).toBe(DEFAULT_HISTORY_PORT);
+    expect(server.port).toBe(socketPort);
 
     const health = await fetch(`http://127.0.0.1:${server.port}/health`);
     expect(health.status).toBe(200);
@@ -160,12 +191,19 @@ describe("startServer (socket real)", () => {
     db.close();
   });
 
-  it("HISTORY_PORT override no socket real; 404 devolve JSON de erro", async () => {
+  it("HISTORY_PORT override no socket real; 404 devolve JSON de erro", async (ctx) => {
+    // Porta LIVRE efêmera (não 8791 fixa): mesma lição do incidente — não
+    // bindear porta fixa que pode pertencer a outro processo.
+    const overridePort = await freePort();
+    if (await portInUse(overridePort)) {
+      ctx.skip(); // improvável, mas garante nunca colidir
+      return;
+    }
     const db = makeDb();
-    const server = await startServer({ db, patternsPath: "", env: { HISTORY_PORT: "8791" } });
+    const server = await startServer({ db, patternsPath: "", env: { HISTORY_PORT: String(overridePort) } });
     servers.push(server);
-    expect(server.port).toBe(8791);
-    const res = await fetch(`http://127.0.0.1:8791/inexistente`);
+    expect(server.port).toBe(overridePort);
+    const res = await fetch(`http://127.0.0.1:${overridePort}/inexistente`);
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ error: expect.stringContaining("rota") });
     db.close();

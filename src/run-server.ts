@@ -15,6 +15,7 @@ import { openDb } from "./db.js";
 import { loadPatterns } from "./mask.js";
 import { startServer, resolveHistoryPort, DEFAULT_HISTORY_HOST } from "./server.js";
 import { Indexer } from "./indexer.js";
+import { resolveBasicAuth } from "./opencode-client.js";
 
 /** Default da porta do servidor OpenCode (HTTP cru /api/event). */
 export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
@@ -59,6 +60,7 @@ export async function runServerMain(
       patterns,
       palaceDir: palace,
       signal: abort.signal,
+      authorization: resolveBasicAuth(env),
       onConnect: () => console.log("history: indexador conectado ao stream"),
       onDisconnect: (err) => console.warn(`history: indexador desconectado (${err.message}) — reconectando`),
     });
