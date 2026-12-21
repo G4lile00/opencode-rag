@@ -1,0 +1,107 @@
+/**
+ * Cliente HTTP CRU do servidor OpenCode (lição DevMemory: SDK
+ * @opencode-ai/sdk dessincronizado do opencode 2.4.4 — usar HTTP cru).
+ * Stream SSE global GET /api/event com reconexão + backoff.
+ */
+export interface RawEvent {
+  type: string;
+  data: Record<string, unknown>;
+  id?: string;
+}
+
+export interface OpencodeEventStreamOptions {
+  baseUrl: string;
+  fetchImpl?: typeof fetch;
+  initialBackoffMs?: number;
+  maxBackoffMs?: number;
+  signal?: AbortSignal;
+}
+
+/** Uma conexão SSE persistente com backoff exponencial (500ms → 30s). */
+export class OpencodeEventStream {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly initialBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly signal?: AbortSignal;
+
+  constructor(opts: OpencodeEventStreamOptions) {
+    this.baseUrl = opts.baseUrl.replace(/\/$/, "");
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.initialBackoffMs = opts.initialBackoffMs ?? 500;
+    this.maxBackoffMs = opts.maxBackoffMs ?? 30_000;
+    this.signal = opts.signal;
+  }
+
+  async run(onEvent: (ev: RawEvent) => void | Promise<void>): Promise<void> {
+    let backoff = this.initialBackoffMs;
+    for (;;) {
+      if (this.signal?.aborted) return;
+      try {
+        const res = await this.fetchImpl(`${this.baseUrl}/api/event`, {
+          headers: { Accept: "text/event-stream" },
+          signal: this.signal,
+        });
+        if (!res.ok || !res.body) throw new Error(`OpenCode ${res.status} em /api/event`);
+        backoff = this.initialBackoffMs; // conexão ok: zera backoff
+        await this.readStream(res.body, onEvent);
+      } catch (err) {
+        if (this.signal?.aborted) return;
+        console.error("[history] stream /api/event encerrado:", (err as Error).message);
+      }
+      if (this.signal?.aborted) return;
+      await sleep(backoff);
+      backoff = Math.min(backoff * 2, this.maxBackoffMs);
+    }
+  }
+
+  private async readStream(
+    stream: ReadableStream<Uint8Array>,
+    onEvent: (ev: RawEvent) => void | Promise<void>,
+  ): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        buffer += decoder.decode(value, { stream: true });
+        let idx = buffer.indexOf("\n");
+        while (idx !== -1) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          idx = buffer.indexOf("\n");
+          if (!line.startsWith("data:")) continue;
+          const ev = parseEventLine(line.slice(5).trim());
+          if (ev) await onEvent(ev);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
+
+export function parseEventLine(json: string): RawEvent | null {
+  try {
+    const parsed = JSON.parse(json) as {
+      type?: string;
+      id?: string;
+      data?: Record<string, unknown>;
+      properties?: Record<string, unknown>;
+    };
+    if (typeof parsed.type !== "string" || parsed.type === "") return null;
+    return {
+      type: parsed.type,
+      id: typeof parsed.id === "string" ? parsed.id : undefined,
+      data: parsed.data ?? parsed.properties ?? {},
+    };
+  } catch {
+    return null; // linha parcial/inválida: ignora
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}

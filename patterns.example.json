@@ -1,0 +1,6 @@
+[
+  { "category": "chave_api", "pattern": "\\bsk-[A-Za-z0-9_-]{10,}\\b" },
+  { "category": "token", "pattern": "\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}", "flags": "gi" },
+  { "category": "senha", "pattern": "\\b(senha|password|passwd|pwd|pass)\\b\\s*[:=]\\s*\\S+", "flags": "gi" },
+  { "category": "sensivel", "pattern": "\\b\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}\\b" }
+]
