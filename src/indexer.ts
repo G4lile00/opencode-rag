@@ -16,6 +16,10 @@ export interface IndexerOptions {
   patterns: CompiledPattern[];
   palaceDir?: string;
   signal?: AbortSignal;
+  /** Chamado a cada conexão SSE estabelecida (inclui reconexões). */
+  onConnect?: () => void;
+  /** Chamado quando a conexão cai (antes da reconexão com backoff). */
+  onDisconnect?: (err: Error) => void;
 }
 
 export class Indexer {
@@ -28,7 +32,12 @@ export class Indexer {
   stats = { events: 0, ingested: 0, duplicates: 0 };
 
   constructor(opts: IndexerOptions) {
-    this.stream = new OpencodeEventStream({ baseUrl: opts.baseUrl, signal: opts.signal });
+    this.stream = new OpencodeEventStream({
+      baseUrl: opts.baseUrl,
+      signal: opts.signal,
+      onConnect: opts.onConnect,
+      onDisconnect: opts.onDisconnect,
+    });
     this.db = opts.db;
     this.patterns = opts.patterns;
     this.palaceDir = opts.palaceDir;

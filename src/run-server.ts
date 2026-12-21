@@ -14,6 +14,26 @@ import { pathToFileURL } from "node:url";
 import { openDb } from "./db.js";
 import { loadPatterns } from "./mask.js";
 import { startServer, resolveHistoryPort, DEFAULT_HISTORY_HOST } from "./server.js";
+import { Indexer } from "./indexer.js";
+
+/** Default da porta do servidor OpenCode (HTTP cru /api/event). */
+export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
+
+/** HISTORY_OPENCODE_URL: URL http(s) válida; ausente/vazia → default do opencode. */
+export function resolveOpencodeUrl(raw: string | undefined): string {
+  const value = raw?.trim();
+  if (!value) return DEFAULT_OPENCODE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`HISTORY_OPENCODE_URL inválida: "${raw}" (use URL http(s) completa)`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`HISTORY_OPENCODE_URL inválida: "${raw}" (protocolo deve ser http/https)`);
+  }
+  return parsed.toString().replace(/\/$/, "");
+}
 
 /** Roda o serviço; retorna código de saída (0 = servidor no ar e encerrado ok). */
 export async function runServerMain(
@@ -27,7 +47,40 @@ export async function runServerMain(
   const db = openDb(join(palace, "Historico", "index.db"));
   try {
     const server = await startServer({ db, port, palaceDir: palace });
+    console.log(`history: api em :${server.port} (http://${DEFAULT_HISTORY_HOST}:${server.port})`);
+
+    // Indexador SSE na mesma process: consome /api/event do OpenCode e indexa
+    // na mesma DB aberta pela API. Reconexão com backoff é do OpencodeEventStream.
+    const opencodeUrl = resolveOpencodeUrl(env.HISTORY_OPENCODE_URL);
+    const abort = new AbortController();
+    const indexer = new Indexer({
+      baseUrl: opencodeUrl,
+      db,
+      patterns,
+      palaceDir: palace,
+      signal: abort.signal,
+      onConnect: () => console.log("history: indexador conectado ao stream"),
+      onDisconnect: (err) => console.warn(`history: indexador desconectado (${err.message}) — reconectando`),
+    });
+    const indexerDone = indexer.run().catch((err: unknown) => {
+      console.error("history: indexador encerrado com erro:", err instanceof Error ? err.message : err);
+    });
     console.log(`history: ouvindo em http://${DEFAULT_HISTORY_HOST}:${server.port}`);
+
+    // Shutdown limpo: encerra SSE, fecha HTTP e só então fecha a DB.
+    let shuttingDown = false;
+    const shutdown = async (sig: string): Promise<void> => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`history: recebido ${sig} — encerrando`);
+      abort.abort();
+      await indexerDone.catch(() => {});
+      await server.close().catch(() => {});
+      db.close();
+      process.exit(0);
+    };
+    process.on("SIGTERM", () => void shutdown("SIGTERM"));
+    process.on("SIGINT", () => void shutdown("SIGINT"));
     return 0;
   } catch (err) {
     const e = err as NodeJS.ErrnoException;

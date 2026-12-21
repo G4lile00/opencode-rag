@@ -15,6 +15,10 @@ export interface OpencodeEventStreamOptions {
   initialBackoffMs?: number;
   maxBackoffMs?: number;
   signal?: AbortSignal;
+  /** Conexão SSE estabelecida com sucesso (por reconexão também). */
+  onConnect?: () => void;
+  /** Conexão caiu/erro; o cliente já agenda reconexão com backoff. */
+  onDisconnect?: (err: Error) => void;
 }
 
 /** Uma conexão SSE persistente com backoff exponencial (500ms → 30s). */
@@ -31,7 +35,12 @@ export class OpencodeEventStream {
     this.initialBackoffMs = opts.initialBackoffMs ?? 500;
     this.maxBackoffMs = opts.maxBackoffMs ?? 30_000;
     this.signal = opts.signal;
+    this.onConnect = opts.onConnect;
+    this.onDisconnect = opts.onDisconnect;
   }
+
+  private readonly onConnect?: () => void;
+  private readonly onDisconnect?: (err: Error) => void;
 
   async run(onEvent: (ev: RawEvent) => void | Promise<void>): Promise<void> {
     let backoff = this.initialBackoffMs;
@@ -44,10 +53,13 @@ export class OpencodeEventStream {
         });
         if (!res.ok || !res.body) throw new Error(`OpenCode ${res.status} em /api/event`);
         backoff = this.initialBackoffMs; // conexão ok: zera backoff
+        this.onConnect?.();
         await this.readStream(res.body, onEvent);
       } catch (err) {
         if (this.signal?.aborted) return;
-        console.error("[history] stream /api/event encerrado:", (err as Error).message);
+        const e = err instanceof Error ? err : new Error(String(err));
+        this.onDisconnect?.(e);
+        console.error("[history] stream /api/event encerrado:", e.message);
       }
       if (this.signal?.aborted) return;
       await sleep(backoff);
